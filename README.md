@@ -21,3 +21,5 @@ mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 ## Credit
 
 Entry by [@ibnu-aja](https://make.fun/u/ibnu-aja) on [make.fun](https://make.fun).
+
+Every story on the page was drawn from wire reports dated 3 December 2026.
