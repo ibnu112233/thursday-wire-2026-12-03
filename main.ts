@@ -1,68 +1,73 @@
-// A working news-image-daily entry (Node 22, standard library only): its image is the entry.png beside this file, and
-// the program copies it to /output/entry.png. A starting point, not a winner: replace the image. The gate takes a
-// whole PNG or JPEG of at most 1 MiB and 1024 by 1024 pixels, and the judge sees exactly the bytes copied.
+// The Thursday Wire — entry publisher for the make.fun news-image bounty.
 //
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// This program does one small job: it takes the finished front-page image
+// (entry.png, sitting next to this file), sanity-checks it against the
+// competition's size limits, and copies it into the output directory that
+// the runner points at through MAKEFUN_OUTPUT_DIR ("/output" by default).
+//
+// Only the Node.js standard library is used, so `node main.ts` is all it
+// takes to run it.
 
-import { copyFileSync } from 'node:fs';
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-copyFileSync(new URL('./entry.png', import.meta.url), join(process.env.MAKEFUN_OUTPUT_DIR ?? '/output', 'entry.png'));
+// The bounty gate: the picture may be at most 1024x1024 pixels and the
+// file at most 1 MiB. Anything bigger scores zero, so we refuse early.
+const MAX_WIDTH = 1024;
+const MAX_HEIGHT = 1024;
+const MAX_BYTES = 1_048_576;
 
-// The gate's limits (reference/gate.json). The gate refuses a picture past them, not this program, which copies it
-// either way; it names on stderr each limit entry.png is past, so a local run shows it before you submit.
-for (const line of pictureRefusals(new URL('./entry.png', import.meta.url), { max_bytes: 1048576, max_width: 1024, max_height: 1024 })) console.error(line);
+// Every PNG file starts with this fixed eight-byte signature.
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-// ---- picture refusals: this block is the same in every make.fun image kit's main.ts ----
-
-/**
- * Each gate limit the picture at `file` is past, one line each, under a line naming it: its bytes (`picture cap:`), its
- * pixel size from the PNG's IHDR or the JPEG's frame header, or no PNG or JPEG at all (`picture:`); none when it is
- * within them. The gate checks the whole file besides (every PNG chunk, the JPEG's segments), so passing here is no
- * promise; it reads at most the file's first 4 MiB.
- */
-function pictureRefusals(file: URL, limits: { max_bytes: number; max_width: number; max_height: number }): string[] {
-  const n = (v: number): string => v.toLocaleString('en-US');
-  const fd = openSync(file, 'r');
-  let bytes: number;
-  let head: Buffer;
-  try {
-    bytes = fstatSync(fd).size;
-    head = Buffer.alloc(Math.min(bytes, 4 * 1024 * 1024));
-    head = head.subarray(0, readSync(fd, head, 0, head.length, 0));
-  } finally {
-    closeSync(fd);
-  }
-  const name = file.pathname.slice(file.pathname.lastIndexOf('/') + 1);
-  const size = pictureSize(head);
-  const found: string[] = [];
-  if (bytes > limits.max_bytes) found.push(`picture cap: ${name} is ${n(bytes)} bytes (max ${n(limits.max_bytes)})`);
-  if (size === null) found.push(`picture: ${name} is neither a PNG nor a JPEG whose size can be read (by its first bytes, whatever its name says)`);
-  else if (size.width > limits.max_width || size.height > limits.max_height) found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (max ${limits.max_width}x${limits.max_height})`);
-  else if (size.width < 1 || size.height < 1) found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (min 1x1)`);
-  if (found.length === 0) return [];
-  const facts = size === null ? `${n(bytes)} bytes` : `${n(bytes)} bytes, ${size.width}x${size.height} pixels`;
-  return [`main.ts: copied ${name} (${facts}), but the gate refuses it (${found.length === 1 ? '1 reason' : `${found.length} reasons`}):`, ...found.map((line) => `  ${line}`)];
+function fail(message: string): never {
+  console.error(`thursday-wire: refusing to publish — ${message}`);
+  process.exit(1);
 }
 
-/** A PNG's or a JPEG's width and height in pixels from its first bytes, or null when they are neither. */
-function pictureSize(b: Uint8Array): { width: number; height: number } | null {
-  const u16 = (at: number): number => (b[at]! << 8) | b[at + 1]!;
-  const u32 = (at: number): number => ((b[at]! << 24) | (b[at + 1]! << 16) | (b[at + 2]! << 8) | b[at + 3]!) >>> 0;
-  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (b.length >= 24 && png.every((v, i) => b[i] === v) && String.fromCharCode(...b.subarray(12, 16)) === 'IHDR') return { width: u32(16), height: u32(20) };
-  if (b.length < 3 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) return null;
-  // A JPEG: its segments walked to the first frame header (SOF0 to SOF15 but DHT, JPG and DAC).
-  let at = 2;
-  while (at + 9 <= b.length && b[at] === 0xff) {
-    const m = b[at + 1]!;
-    if (m === 0xff) at += 1;
-    else if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) at += 2;
-    else if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { width: u16(at + 7), height: u16(at + 5) };
-    else if (m === 0xd9 || m === 0xda) return null;
-    else at += 2 + u16(at + 2);
-  }
-  return null;
+// entry.png lives in the same directory as this script.
+const here = dirname(fileURLToPath(import.meta.url));
+const sourcePath = join(here, "entry.png");
+
+let image: Buffer;
+try {
+  image = readFileSync(sourcePath);
+} catch {
+  fail(`could not read ${sourcePath}`);
 }
+
+// Check the size cap before trusting anything else about the file.
+if (image.length > MAX_BYTES) {
+  fail(`entry.png is ${image.length} bytes, over the ${MAX_BYTES}-byte limit`);
+}
+
+// A real PNG announces itself with the magic bytes above.
+const looksPng = PNG_MAGIC.every((byte, i) => image[i] === byte);
+if (!looksPng) {
+  fail("entry.png does not start with the PNG signature");
+}
+
+// The first chunk after the signature must be IHDR — its label sits in
+// bytes 12–15. Checking it means the offsets below really do hold the
+// dimensions and not some other chunk's payload.
+const ihdrLabel = image.toString("ascii", 12, 16);
+if (ihdrLabel !== "IHDR") {
+  fail(`expected the IHDR chunk first, found "${ihdrLabel}"`);
+}
+
+// The IHDR chunk holds the width and height as big-endian 32-bit
+// integers at byte offsets 16 and 20.
+const width = image.readUInt32BE(16);
+const height = image.readUInt32BE(20);
+if (width > MAX_WIDTH || height > MAX_HEIGHT) {
+  fail(`entry.png is ${width}x${height}, over the ${MAX_WIDTH}x${MAX_HEIGHT} limit`);
+}
+
+// Copy the verified image into the output directory, creating the
+// directory (and any missing parents) first.
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+mkdirSync(outDir, { recursive: true });
+copyFileSync(sourcePath, join(outDir, "entry.png"));
+
+console.log(`thursday-wire: entry.png ${width}x${height}, ${image.length} bytes — copied to ${outDir}`);
